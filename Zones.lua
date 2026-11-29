@@ -347,7 +347,7 @@ function Zone.Clamp(u, v, zoom)
     if not l or not (S and S.Size and c) then return u, v end
     local okS, W, H = pcall(S.Size)
     if not zoom then
-        local okV, _, _, z = pcall(_G.OpenMapAPI.GetView)
+        local okV, _, _, z = Zone.GetView()
         zoom = okV and z
     end
     local cw, ch = c:GetWidth(), c:GetHeight()
@@ -1613,15 +1613,14 @@ local function Follow(force, now)
         local zoom = Zone.fitUntil and GetTime() < Zone.fitUntil and Zone.fitZoom or nil
         if zoom then
             -- (there already: Center on me back to the zoom it finds, so your own zoom isn't fought)
-            local okZ, _, _, cz = pcall(api.GetView)
+            local okZ, _, _, cz = Zone.GetView()
             if okZ and type(cz) == "number" and math.abs(cz - zoom) <= zoom * 0.01 then Zone.fitUntil = GetTime() + 0.2 end
         end
         if u then u, v = Zone.Clamp(u, v, zoom) end
         if u and now then
-            local om = Zone.OpenMapModule()
-            local okV, _, _, z = pcall(api.GetView)
+            local okV, _, _, z = Zone.GetView()
             local want = zoom or (okV and z)
-            if want and om and om.ShowNow and pcall(om.ShowNow, u, v, want) then return end
+            if want then Zone.ShowView(u, v, want) return end
         end
         if u then pcall(api.ShowWorld, u, v, zoom) end
         return
@@ -2244,6 +2243,38 @@ end
 -- went back to the zoom passing by, and walking out of a town the glide stopped half-way, zoomed in further
 -- than the same fit as the map opens. Until the glide is done, or a few seconds)
 Zone.GLIDE_TIME = 4
+-- OpenMap's view as it is, or (while the opening's view is being worked out, Keep.OpeningView) as it's been asked
+-- for so far: ok, u, v, zoom as OpenMapAPI.GetView gives them
+function Zone.GetView()
+    local b = Zone.viewBatch
+    if b and b.u then return true, b.u, b.v, b.zoom end
+    local api = _G.OpenMapAPI
+    if not (api and api.GetView) then return false end
+    return pcall(api.GetView)
+end
+-- The view put up at once (or glided to if OpenMap can't), or only noted while the opening's view is worked out.
+-- (skip: not if it's already there, the end of an opening: OpenMap may have opened on it)
+function Zone.ShowView(u, v, zoom, skip)
+    local b = Zone.viewBatch
+    if b then
+        if type(zoom) ~= "number" then
+            local _, _, _, z = Zone.GetView()
+            zoom = z
+        end
+        b.u, b.v, b.zoom, b.n = u, v, zoom, (b.n or 0) + 1
+        return
+    end
+    local api = _G.OpenMapAPI
+    if skip and api and api.GetView then
+        local ok, nu, nv, nz = pcall(api.GetView)
+        if ok and type(nu) == "number" and type(nz) == "number" and type(zoom) == "number"
+            and math.abs(nu - u) < 1e-5 and math.abs(nv - v) < 1e-5 and math.abs(nz - zoom) <= zoom * 1e-3 then return end
+    end
+    local om = Zone.OpenMapModule()
+    if om and om.ShowNow and pcall(om.ShowNow, u, v, zoom) then return end
+    if api and api.ShowWorld then pcall(api.ShowWorld, u, v, zoom) end
+end
+
 function Zone.ViewTo(u, v, zoom, instant)
     -- (in combat OpenMap doesn't move its map: it keeps the view asked for till the fight ends, while saying it's
     -- there already, so the border and the lines were laid for a view the map wasn't at. Kept here instead, and
@@ -2254,6 +2285,7 @@ function Zone.ViewTo(u, v, zoom, instant)
     end
     Zone.viewLater = nil
     Zone.fitZoom, Zone.fitUntil = zoom, GetTime() + Zone.GLIDE_TIME
+    if Zone.viewBatch then Zone.ShowView(u, v, zoom) return end
     local om = Zone.OpenMapModule()
     if instant and om and om.ShowNow and pcall(om.ShowNow, u, v, zoom) then return end
     pcall(_G.OpenMapAPI.ShowWorld, u, v, zoom)
@@ -2277,7 +2309,7 @@ function Zone.FitDungeon(id)
 end
 
 function Zone.FitCave(u0, v0, u1, v1, instant)
-    local okV, _, _, z = pcall(_G.OpenMapAPI.GetView)
+    local okV, _, _, z = Zone.GetView()
     if not Zone.beforeCave and okV and type(z) == "number" then Zone.beforeCave = z end
     local fit = Zone.ZoomForBox(u0, u1, v0, v1)
     if Zone.caveNote then Zone.caveNote.from, Zone.caveNote.ask = okV and z, fit and fit * Zone.CAVE_FILL end
@@ -2485,7 +2517,7 @@ function Zone.CheckTown(instant, force, mine)
         Zone.townFor = key
         Zone.townNote = { at = GetTime(), mine = mine and true or false }
         if mine then return end
-        local okV, _, _, z = pcall(_G.OpenMapAPI.GetView)
+        local okV, _, _, z = Zone.GetView()
         if not Zone.beforeTown and okV and type(z) == "number" then Zone.beforeTown = z end
         local half = (db.townSize or 400) / 2 * Zone.WorldPerYard()
         local fit = Zone.ZoomForBox(tu - half, tu + half, tv - half, tv + half)

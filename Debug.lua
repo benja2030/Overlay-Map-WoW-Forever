@@ -211,6 +211,10 @@ function OverlayMap_Debug()
         Say(string.format("  game's map %.0f, hiding the interface %.0f + %.0f, look %.0f + %.0f, zoom %.0f, "
             .. "click through %.0f ms; slowest frame in the first 1.5 s: %.0f ms", P.game or 0, P.hide or 0,
             P.hide2 or 0, P.look or 0, P.look2 or 0, P.zoom or 0, P.click or 0, (Zone.worstFrame or 0) * 1000))
+        local lp = {}
+        for _, p in ipairs(P.lookParts or {}) do lp[#lp + 1] = string.format("%s %.0f", p[1], p[2]) end
+        Say("  first look by part (ms): " .. (#lp > 0 and table.concat(lp, ", ") or "not timed")
+            .. string.format("; views asked for as it opened: %d, put up once", P.views or 0))
         local w = Zone.watchCost
         Say(string.format("Upkeep (5 times a second): %d times in the last %d s, %.1f ms each on average", w.n,
             math.floor(GetTime() - w.since + 0.5), w.n > 0 and w.ms / w.n or 0))

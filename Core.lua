@@ -1056,17 +1056,30 @@ function Keep.OMFadeDB()
     local om = Zone.OpenMapModule()
     return om and type(om.db) == "table" and om.db, om
 end
+-- (and with Center on me, OpenMap's "Fade icons while zooming": OpenMap counts any glide of its view as a zoom, so
+-- each step of following you hid Questie's and other addons' icons, over and over as you walked. Held off the same
+-- way, noted in db.omZoomHide)
 function Keep.HoldOMFade()
     local odb, om = Keep.OMFadeDB()
-    if not odb or (odb.moveFade or 0) <= 0 then return end
+    if not odb then return end
+    if db.follow and odb.zoomHidePins == true then
+        db.omZoomHide = true
+        odb.zoomHidePins = false
+    end
+    if (odb.moveFade or 0) <= 0 then return end
     db.omMoveFade = odb.moveFade
     odb.moveFade = 0
     if om.RefreshExtras then pcall(om.RefreshExtras) end
 end
 function Keep.GiveOMFade()
-    if db.omMoveFade == nil then return end
+    if db.omMoveFade == nil and not db.omZoomHide then return end
     local odb, om = Keep.OMFadeDB()
     if not odb then return end
+    if db.omZoomHide then
+        if odb.zoomHidePins == false then odb.zoomHidePins = true end -- (unless changed in OpenMap meanwhile)
+        db.omZoomHide = nil
+    end
+    if db.omMoveFade == nil then return end
     if (odb.moveFade or 0) == 0 then odb.moveFade = db.omMoveFade end -- (unless changed in OpenMap meanwhile)
     db.omMoveFade = nil
     if om.RefreshExtras then pcall(om.RefreshExtras) end
@@ -1172,7 +1185,17 @@ end
 
 ns.UpdateMapButton = nil -- (the options button on the map, further down)
 
+-- (the first look of an opening, timed by part for /omap debug: Zone.openParts.lookParts)
+local function Timed(parts, name, fn, ...)
+    if not parts then return fn(...) end
+    local t = debugprofilestop()
+    fn(...)
+    parts[#parts + 1] = { name, debugprofilestop() - t }
+end
 ns.ApplyLook = function()
+    local P = Zone.openParts
+    local parts = P and P.look == nil and not P.lookParts and {} or nil
+    if parts then P.lookParts = parts end
     Keep.pinsDirty, Keep.markersDirty = true, true -- (all the markers gone through again)
     Zone.CheckDownload() -- (Zone Border chosen without its download ready: asked, or told, at once)
     Outline.CheckDownload() -- (the same for the Outlines style)
@@ -1180,27 +1203,29 @@ ns.ApplyLook = function()
     if not ns.compact then return end
     local map = Map()
     Keep.MoveFade()
-    ns.ApplyMarkerSize()
-    ApplySize()
+    Timed(parts, "marker size", ns.ApplyMarkerSize)
+    Timed(parts, "size", ApplySize)
     Zone.LiveMinimap()
-    ns.ApplyOpacity()
+    Timed(parts, "opacity and marker layers", ns.ApplyOpacity)
     if PlayerMovementFrameFader and PlayerMovementFrameFader.RemoveFrame then
         PlayerMovementFrameFader.RemoveFrame(map)
     end
     Place()
-    if Zone.shelved then
-        ShowMinimap()
-        ShowExtras()
-    else
-        if db.hideMinimap then HideMinimap() else ShowMinimap() end
-        HideExtras()
-    end
-    if db.hideNames then HideNames() else ShowNames() end
-    ns.ApplyEdges()
-    ns.ApplyClickThrough()
-    ns.ApplyOnlyMe()
-    ns.ApplyArrow()
-    ns.UpdateMapButton()
+    Timed(parts, "hiding", function()
+        if Zone.shelved then
+            ShowMinimap()
+            ShowExtras()
+        else
+            if db.hideMinimap then HideMinimap() else ShowMinimap() end
+            HideExtras()
+        end
+        if db.hideNames then HideNames() else ShowNames() end
+    end)
+    Timed(parts, "edges", ns.ApplyEdges)
+    Timed(parts, "click through", ns.ApplyClickThrough)
+    Timed(parts, "markers shown", ns.ApplyOnlyMe)
+    Timed(parts, "arrow", ns.ApplyArrow)
+    Timed(parts, "buttons", ns.UpdateMapButton)
 end
 
 --------------------------------------------------------------------------------
@@ -1257,15 +1282,12 @@ local function RestoreZoom()
     local api = OpenMapLoaded() and _G.OpenMapAPI
     if api and api.IsStitched and api.IsStitched() then
         if not z.openmap or InCombatLockdown() then return end -- (in combat OpenMap doesn't move its map)
-        local ok, u, v = pcall(api.GetView)
+        local ok, u, v = Zone.GetView()
         if not ok or not u then return end
         -- (the land at the size it had on screen, even if the map's width changed since)
         local zoom, fit = z.openmap, Zone.FitPx()
         if z.fit and fit then zoom = zoom * z.fit / fit end
-        -- At once if OpenMap allows it, otherwise a short glide.
-        local om = _G.OpenMap and _G.OpenMap.GetModule and select(2, pcall(_G.OpenMap.GetModule, _G.OpenMap, "worldmap"))
-        if type(om) == "table" and om.ShowNow and pcall(om.ShowNow, u, v, zoom) then return end
-        if api.ShowWorld then pcall(api.ShowWorld, u, v, zoom) end
+        Zone.ShowView(u, v, zoom) -- (at once if OpenMap allows it, otherwise a short glide)
         return
     end
     local c = Canvas()
@@ -1392,6 +1414,11 @@ local function Open()
     -- right after; nothing else reads it.
     local mini = GetCVar("miniWorldMap")
     if mini ~= "1" then pcall(SetCVar, "miniWorldMap", "1") end
+    -- (and without the quest log beside it: the game built its whole list of quests at every opening, only for it to
+    -- be hidden at once. Not the first opening of a session, which measures the map's own size with the log beside
+    -- it (Zone.Measure), so Size and Width mean what they always did)
+    local qlog = Zone.orig and GetCVar("questLogOpen")
+    if qlog and qlog ~= "0" then pcall(SetCVar, "questLogOpen", "0") else qlog = nil end
     -- (for /omap debug: where an opening's time goes, and the slowest frame just after it)
     local P = { start = GetTime() }
     Zone.openParts, Zone.worstFrame = P, 0
@@ -1454,6 +1481,7 @@ local function Open()
     P.game = debugprofilestop() - tm
     P.pre = Zone.presized
     if mini ~= "1" then pcall(SetCVar, "miniWorldMap", mini) end
+    if qlog then pcall(SetCVar, "questLogOpen", qlog) end
     if not ok or not map:IsShown() then
         if Zone.presized then RestoreSize() wipe(before) Zone.presized = nil end -- (sized for nothing)
         ns.Addons.Release()
@@ -1596,7 +1624,19 @@ end
 -- The view as the map opens: your zoom kept, your zone or cave fitted, centred on you. A moment after the map shows,
 -- and with Ready in combat at once too, as the fight starts: a moment later the fight has begun, and OpenMap doesn't
 -- move its map in one, so the map stayed where OpenMap had left it
+-- Each step below may move OpenMap's view (the last zoom, the zone, your arrow, a cave or town, Center on me), and
+-- each move had the game lay every addon's map icons out again (tens of ms with Questie): the view each asks for is
+-- only noted (Zone.viewBatch), and the last one put up once at the end, if the map isn't there already.
 function Keep.OpeningView()
+    Zone.viewBatch = {}
+    local ok, err = pcall(Keep.OpeningSteps)
+    local b = Zone.viewBatch
+    Zone.viewBatch = nil
+    if b and b.u then Zone.ShowView(b.u, b.v, b.zoom, true) end
+    if Zone.openParts then Zone.openParts.views = b and b.n or 0 end
+    if not ok then error(err, 0) end
+end
+function Keep.OpeningSteps()
     Zone.inCave = Zone.CaveHere() ~= nil -- (in a cave: no zone outline, see Zone.MaskZone)
     -- (inside a dungeon: Dungeon Journal's map, even if it was left on the world map last time)
     if Zone.InDungeon() then
